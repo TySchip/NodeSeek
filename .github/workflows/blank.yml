@@ -32,6 +32,7 @@ jobs:
 
 
       - name: 运行签到脚本
+        id: checkin
         env:
           # 基本账号
           USER: ${{ secrets.USER }}
@@ -68,4 +69,49 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_USER_ID: ${{ secrets.TG_USER_ID }}
           TG_THREAD_ID: ${{ secrets.TG_THREAD_ID }}
-        run: python nodeseek_sign.py
+        run: python -u nodeseek_sign.py 2>&1 | tee "$RUNNER_TEMP/nodeseek-checkin.log"
+
+      - name: 发送签到结果邮件
+        if: always()
+        env:
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          CHECKIN_OUTCOME: ${{ steps.checkin.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import smtplib
+          from email.message import EmailMessage
+          from datetime import datetime, timezone, timedelta
+
+          password = os.environ.get('SMTP_PASSWORD', '')
+          if not password:
+              raise SystemExit('未设置 SMTP_PASSWORD，无法发送邮件')
+
+          log = Path(os.environ['RUNNER_TEMP']) / 'nodeseek-checkin.log'
+          text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
+          accounts = re.findall(r'^==== 账号 .* 开始签到 ====$', text, re.MULTILINE)
+          successes = re.findall(r'^账号 .* 签到成功:', text, re.MULTILINE)
+          if os.environ.get('CHECKIN_OUTCOME') != 'success':
+              result = '未完成，工作流执行出错'
+          elif not accounts:
+              result = '未能确认，未检测到签到账号'
+          elif len(successes) == len(accounts):
+              result = f'成功：{len(successes)}/{len(accounts)} 个账号已签到或本次签到成功'
+          else:
+              result = f'失败或未能确认：{len(successes)}/{len(accounts)} 个账号签到成功'
+
+          address = '2471600035@qq.com'
+          message = EmailMessage()
+          message['From'] = address
+          message['To'] = address
+          message['Subject'] = f'NodeSeek 签到结果：{result}'
+          now = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          message.set_content(f'签到结果：{result}\n北京时间：{now}\n运行记录：{run_url}\n')
+          with smtplib.SMTP_SSL('smtp.qq.com', 465, timeout=30) as smtp:
+              smtp.login(address, password)
+              smtp.send_message(message)
+          print('结果邮件已提交给 QQ 邮箱服务器')
+          PY
