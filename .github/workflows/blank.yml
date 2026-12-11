@@ -13,6 +13,10 @@ permissions:
   contents: read
   actions: write  # 添加写入Actions变量的权限
 
+concurrency:
+  group: nodeseek-checkin
+  cancel-in-progress: false
+
 jobs:
   run-nodeseek-sign:
     runs-on: ubuntu-latest
@@ -71,8 +75,23 @@ jobs:
           TG_THREAD_ID: ${{ secrets.TG_THREAD_ID }}
         run: python -u nodeseek_sign.py 2>&1 | tee "$RUNNER_TEMP/nodeseek-checkin.log"
 
-      - name: 发送签到结果邮件
+      - name: 确定北京时间日期
         if: always()
+        id: mail_date
+        run: echo "date=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: 检查今天是否已发邮件
+        if: always()
+        id: mail_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/nodeseek-mail-marker
+          key: nodeseek-mail-v1-${{ steps.mail_date.outputs.date }}-sent
+          lookup-only: true
+
+      - name: 发送签到结果邮件
+        if: always() && steps.mail_date.outcome == 'success' && steps.mail_cache.outcome == 'success' && steps.mail_cache.outputs.cache-hit != 'true'
+        id: mail
         env:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           CHECKIN_OUTCOME: ${{ steps.checkin.outcome }}
@@ -115,3 +134,16 @@ jobs:
               smtp.send_message(message)
           print('结果邮件已提交给 QQ 邮箱服务器')
           PY
+
+      - name: 记录今天已发邮件
+        if: always() && steps.mail.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/nodeseek-mail-marker"
+          echo sent > "$RUNNER_TEMP/nodeseek-mail-marker/sent"
+
+      - name: 保存邮件发送记录
+        if: always() && steps.mail.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nodeseek-mail-marker
+          key: nodeseek-mail-v1-${{ steps.mail_date.outputs.date }}-sent
